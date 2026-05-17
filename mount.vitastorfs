@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""
+mount.vitastorfs — mount helper for VitastorFS
+Install: sudo install -m 755 mount.vitastorfs /sbin/mount.vitastorfs
+Usage via mount:  mount -t vitastorfs <fsname> <mountpoint> [-o pool=<pool>,...]
+Usage via fstab:  isofs  /mnt/pve/isofs  vitastorfs  pool=iso_data,fs=isofs  0 0
+"""
+
+import sys
+import os
+import getopt
+import subprocess
+
+VITASTOR_NFS = "/usr/bin/vitastor-nfs"
+
+def usage():
+    print(f"""\
+Usage: {os.path.basename(sys.argv[0])} <spec> <mountpoint> [-sfnv] [-o key=val,...] [-t type]
+
+Mount options (passed via -o):
+  fs=<NAME>         VitastorFS image name (required unless block=1)
+  block             use block pseudo-FS mode
+  pool=<POOL>       default pool for new files
+  subdir=<DIR>      export subdirectory (block mode only)
+  nfspath=<PATH>    NFS export path (default /)
+  pidfile=<FILE>    write PID to file
+  logfile=<FILE>    log to file
+  enforce=1         enforce permissions server-side
+  trace             trace all NFS requests
+  nfs_*             any other vitastor-nfs option
+
+Extra NFS mount options can be passed as nfsopts=opt1:opt2 (colon-separated).
+
+Example fstab line:
+  isofs  /mnt/pve/isofs  vitastor-nfs  pool=iso_data,fs=isofs  0 0
+""", file=sys.stderr)
+    sys.exit(1)
+
+
+# Options that map directly to vitastor-nfs flags
+KNOWN_OPTS = {
+    "fs", "block", "pool", "subdir", "nfspath", "pidfile",
+    "logfile", "enforce", "foreground", "trace",
+    "nfs_rdma", "nfs_rdma_credit", "nfs_rdma_send",
+    "nfs_rdma_alloc", "nfs_rdma_gc",
+}
+
+
+def build_command(spec, mountpoint, opts_map, fake, verbose):
+    """Translate parsed options into a vitastor-nfs mount command."""
+    cmd = [VITASTOR_NFS]
+
+    # --fs or --block mode
+    if "block" in opts_map:
+        cmd += ["--block"]
+    elif "fs" in opts_map:
+        cmd += ["--fs", opts_map["fs"]]
+    elif spec not in ("", "none", "vitastor-nfs"):
+        # Treat the <spec> positional arg as the fs name (convenient shorthand)
+        cmd += ["--fs", spec]
+    else:
+        print("mount.vitastor-nfs: either fs=<NAME> or block option is required", file=sys.stderr)
+        sys.exit(1)
+
+    # Forward all other known vitastor-nfs options
+    for key in KNOWN_OPTS - {"fs", "block"}:
+        if key in opts_map:
+            val = opts_map[key]
+            if val is True:            # bare flag like trace
+                cmd += [f"--{key}"]
+            else:
+                cmd += [f"--{key}", str(val)]
+
+    # Forward any unknown options that look like --key=val (etcd_address, etc.)
+    for key, val in opts_map.items():
+        if key not in KNOWN_OPTS and key != "nfsopts":
+            if val is True:
+                cmd += [f"--{key}"]
+            else:
+                cmd += [f"--{key}", str(val)]
+
+    # mount subcommand and mountpoint
+    cmd += ["mount"]
+
+    # Extra raw NFS mount options (-o async etc.) passed as nfsopts=async:noatime
+    if "nfsopts" in opts_map:
+        cmd += ["-o", opts_map["nfsopts"].replace(":", ",")]
+
+    cmd += [mountpoint]
+
+    if verbose:
+        print(f"mount.vitastorfs: running: {' '.join(cmd)}", file=sys.stderr)
+
+    return cmd
+
+
+def main():
+    if len(sys.argv) < 3:
+        usage()
+
+    spec       = sys.argv[1]
+    mountpoint = sys.argv[2]
+    rest       = sys.argv[3:]
+
+    fake    = False
+    verbose = False
+    opts_map = {}
+
+    try:
+        optlist, _ = getopt.getopt(rest, "sfnvo:t:")
+    except getopt.GetoptError as e:
+        print(f"mount.vitastorfs: {e}", file=sys.stderr)
+        usage()
+
+    for flag, val in optlist:
+        if flag == "-o":
+            for token in val.split(","):
+                k, _, v = token.partition("=")
+                k = k.strip()
+                if k == "rw":
+                    continue
+                opts_map[k] = v.strip() if v else True
+        elif flag == "-f":
+            fake = True
+        elif flag == "-v":
+            verbose = True
+        elif flag == "-s":
+            pass   # sloppy — ignore unknown options
+        elif flag == "-n":
+            pass   # no mtab update — kernel/systemd handles it
+        elif flag == "-t":
+            pass   # type already known
+
+    if fake:
+        if verbose:
+            print("mount.vitastorfs: dry run, not mounting", file=sys.stderr)
+        sys.exit(0)
+
+    cmd = build_command(spec, mountpoint, opts_map, fake, verbose)
+
+    try:
+        result = subprocess.run(cmd)
+        sys.exit(result.returncode)
+    except FileNotFoundError:
+        print(f"mount.vitastorfs: {VITASTOR_NFS} not found", file=sys.stderr)
+        sys.exit(2)
+    except PermissionError:
+        print(f"mount.vitastorfs: permission denied running {VITASTOR_NFS}", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
+
