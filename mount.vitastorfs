@@ -45,6 +45,12 @@ KNOWN_OPTS = {
     "nfs_rdma_alloc", "nfs_rdma_gc",
 }
 
+MOUNT_META_OPTS = {
+    "rw", "ro", "_netdev", "nofail", "defaults",
+    "noauto", "auto", "user", "nouser", "exec", "noexec",
+    "suid", "nosuid", "dev", "nodev", "sync", "async",
+    "relatime", "noatime", "nodiratime",
+}
 
 def build_command(spec, mountpoint, opts_map, fake, verbose):
     """Translate parsed options into a vitastor-nfs mount command."""
@@ -117,7 +123,7 @@ def main():
             for token in val.split(","):
                 k, _, v = token.partition("=")
                 k = k.strip()
-                if k == "rw":
+                if k in MOUNT_META_OPTS or k.startswith("x-systemd."):
                     continue
                 opts_map[k] = v.strip() if v else True
         elif flag == "-f":
