@@ -1,3 +1,8 @@
+# Installation
+```
+install -m 755 mount.vitastorfs /sbin/mount.vitastorfs
+```
+
 # Usage
 ## From shell
 ```
